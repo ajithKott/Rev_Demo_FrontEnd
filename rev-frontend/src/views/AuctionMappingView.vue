@@ -74,8 +74,12 @@
               <td class="mono target">{{ item.target || '—' }}</td>
               <td>
                 <div v-if="item.transform && item.transform.length" class="pills">
-                  <span v-for="(t, i) in item.transform" :key="i" class="transform-pill">
-                    {{ t }}
+                  <span
+                    v-for="(transform, i) in getTransformPairs(item.transform)"
+                    :key="i"
+                    class="transform-pill"
+                  >
+                    {{ formatTransformPair(transform) }}
                   </span>
                 </div>
                 <span v-else class="muted">None</span>
@@ -92,6 +96,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import api from '../services/api';
+import { formatTransformPair, getTransformPairs } from '../utils/transform';
 
 const router = useRouter();
 
@@ -143,7 +148,7 @@ async function fetchMappingData() {
   } catch (err) {
     console.error('Error fetching mapping rules:', err);
     errorMessage.value =
-      'Failed to load mapping rules. Ensure Rev_Demo API is running on http://localhost:5132.';
+      'Failed to load mapping rules. Ensure Rev_Demo API is running on https://localhost:44339.';
     fields.value = [];
   } finally {
     isLoading.value = false;

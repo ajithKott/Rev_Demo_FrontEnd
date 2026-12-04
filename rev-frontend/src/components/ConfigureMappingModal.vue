@@ -113,7 +113,7 @@
             </span>
 
             <div class="form-row-3">
-              <!-- Current type -> API `transform[0]` -->
+              <!-- Current type -> API `transform[0].from` -->
               <div class="form-group">
                 <label>Current type</label>
                 <select v-model="form.currentType">
@@ -127,7 +127,7 @@
                 </select>
               </div>
 
-              <!-- New type -> API `transform[1]` -->
+              <!-- New type -> API `transform[0].to` -->
               <div class="form-group">
                 <label>New type</label>
                 <select v-model="form.newType">
@@ -234,6 +234,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { X, Info, Pencil } from 'lucide-vue-next';
 import api from '../services/api';
+import { formatTransformPair, getTransformPairs } from '../utils/transform';
 
 const emit = defineEmits(['close']);
 
@@ -252,13 +253,14 @@ const editingIndex = ref(null);
 // Form State mapped directly to API fields:
 // form.source      -> API `source`
 // form.target      -> API `target`
-// form.currentType -> API `transform[0]`
-// form.newType     -> API `transform[1]`
+// form.currentType -> API `transform[0].from`
+// form.newType     -> API `transform[0].to`
 const form = ref({
   source: '',
   target: '',
   currentType: 'string',
   newType: 'string',
+  additionalTransforms: [],
   mappingType: 'Map',
 });
 
@@ -279,14 +281,13 @@ const uniqueTargets = computed(() => {
 });
 
 /**
- * Formats transform array ["string", "int"] -> "String → Int"
+ * Formats transform pairs [{ from: "string", to: "int" }] -> "String → Int"
  */
 function formatTransformLabel(transform) {
-  if (!transform || transform.length === 0) return 'String → String';
-  const capitalize = (str) => str.charAt(0).toUpperCase() + str.slice(1);
-  const first = capitalize(transform[0] || 'string');
-  const second = capitalize(transform[1] || transform[0] || 'string');
-  return `${first} → ${second}`;
+  const pairs = getTransformPairs(transform);
+  return pairs.length > 0
+    ? pairs.map(formatTransformPair).join(', ')
+    : 'String → String';
 }
 
 /**
@@ -311,7 +312,7 @@ async function fetchMappingRules() {
     }
   } catch (err) {
     console.error('Error loading mapping rules:', err);
-    errorMessage.value = 'Unable to connect to Rev_Demo API at http://localhost:5132.';
+    errorMessage.value = 'Unable to connect to Rev_Demo API at https://localhost:44339.';
     fields.value = [];
   } finally {
     isLoading.value = false;
@@ -324,11 +325,13 @@ async function fetchMappingRules() {
 function loadRowIntoForm(item, index) {
   activeTab.value = 'edit';
   editingIndex.value = index;
+  const transforms = getTransformPairs(item.transform);
   form.value = {
     source: item.source || '',
     target: item.target || '',
-    currentType: (item.transform && item.transform[0]) || 'string',
-    newType: (item.transform && item.transform[1]) || 'string',
+    currentType: transforms[0]?.from || 'string',
+    newType: transforms[0]?.to || transforms[0]?.from || 'string',
+    additionalTransforms: transforms.slice(1),
     mappingType: 'Map',
   };
 }
@@ -345,6 +348,7 @@ function resetForm() {
     target: '',
     currentType: 'string',
     newType: 'string',
+    additionalTransforms: [],
     mappingType: 'Map',
   };
 }
@@ -361,7 +365,10 @@ function saveRowToList() {
   const updatedEntry = {
     source: form.value.source.trim(),
     target: form.value.target.trim(),
-    transform: [form.value.currentType, form.value.newType],
+    transform: [
+      { from: form.value.currentType, to: form.value.newType },
+      ...form.value.additionalTransforms,
+    ],
   };
 
   if (editingIndex.value !== null) {
