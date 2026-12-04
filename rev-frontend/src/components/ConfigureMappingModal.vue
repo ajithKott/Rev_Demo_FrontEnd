@@ -14,7 +14,7 @@
         <button
           type="button"
           :class="['tab-link', { active: activeTab === 'edit' }]"
-          @click="activeTab = 'edit'"
+          @click="switchToEditTab"
         >
           Edit
         </button>
@@ -56,115 +56,63 @@
           </select>
         </div>
 
-        <!-- ADD NEW MAPPING RADIO TOGGLE -->
-        <div class="radio-section">
-          <span class="section-label">Add new mapping</span>
-          <div class="radio-row">
-            <label class="radio-label">
-              <input v-model="entryMode" type="radio" value="manual" />
-              <span>Add manually</span>
-            </label>
-            <label class="radio-label">
-              <input v-model="entryMode" type="radio" value="bulk" />
-              <span>Bulk upload mapping</span>
-            </label>
-          </div>
-        </div>
-
-        <hr class="section-divider" />
-
-        <!-- MANUAL MAPPING FORM -->
-        <div v-if="entryMode === 'manual'" class="mapping-form">
+        <div v-if="activeTab === 'create'" class="mapping-form">
           <div class="form-row-2">
-            <!-- Source field name -> API `source` -->
             <div class="form-group">
               <label>Source field name <span class="req">*</span></label>
               <input
                 v-model="form.source"
                 type="text"
+                required
                 placeholder="e.g., VEHICLE.MAKE"
               />
             </div>
 
-            <!-- Revv field name -> API `target` -->
             <div class="form-group">
-              <label>
-                Revv field name <span class="req">*</span>
-                <Info :size="13" class="info-icon" />
-              </label>
+              <label>Revv field name <span class="req">*</span></label>
               <input
                 v-model="form.target"
-                list="targetSuggestions"
                 type="text"
+                required
                 placeholder="e.g., Inventory.Description.Make"
               />
-              <!-- Autocomplete suggestions populated from existing target fields -->
-              <datalist id="targetSuggestions">
-                <option v-for="t in uniqueTargets" :key="t" :value="t" />
-              </datalist>
             </div>
           </div>
 
-          <!-- TYPE CONVERSION SECTION -->
           <div class="type-conversion-block">
             <span class="section-label">
-              Type conversion <span class="req">*</span>
+              Type conversion
               <Info :size="13" class="info-icon" />
             </span>
 
-            <div class="form-row-3">
-              <!-- Current type -> API `transform[0].from` -->
+            <div class="form-row-2">
               <div class="form-group">
-                <label>Current type</label>
-                <select v-model="form.currentType">
-                  <option value="string">String</option>
-                  <option value="int">Int</option>
-                  <option value="int?">Int?</option>
-                  <option value="decimal">Decimal</option>
-                  <option value="datetime">DateTime</option>
-                  <option value="bool">Bool</option>
-                  <option value="bool?">Bool?</option>
-                </select>
+                <label>From type</label>
+                <input
+                  v-model="form.currentType"
+                  type="text"
+                  required
+                  placeholder="e.g., string"
+                />
               </div>
 
-              <!-- New type -> API `transform[0].to` -->
               <div class="form-group">
-                <label>New type</label>
-                <select v-model="form.newType">
-                  <option value="string">String</option>
-                  <option value="int">Int</option>
-                  <option value="int?">Int?</option>
-                  <option value="decimal">Decimal</option>
-                  <option value="datetime">DateTime</option>
-                  <option value="bool">Bool</option>
-                  <option value="bool?">Bool?</option>
-                </select>
-              </div>
-
-              <!-- Mapping type -->
-              <div class="form-group">
-                <label>
-                  Mapping type <span class="req">*</span>
-                  <Info :size="13" class="info-icon" />
-                </label>
-                <select v-model="form.mappingType">
-                  <option value="Map">Direct mapping</option>
-                </select>
+                <label>To type</label>
+                <input v-model="form.newType" type="text" required placeholder="e.g., int" />
               </div>
             </div>
 
             <div class="form-actions-inline">
-              <button type="button" class="btn-add-row" @click="saveRowToList">
-                + Add Mapping Row
+              <button
+                type="button"
+                class="btn-add-row"
+                :disabled="isAdding || isSaving"
+                @click="saveRowToList"
+              >
+                {{ isAdding ? 'Adding…' : '+ Add Mapping Row' }}
               </button>
             </div>
           </div>
-        </div>
-
-        <!-- BULK UPLOAD PLACEHOLDER -->
-        <div v-else class="bulk-upload-box">
-          <p>Upload a JSON or CSV mapping template to import rules in bulk.</p>
-          <input type="file" accept=".json,.csv" />
         </div>
 
         <hr class="section-divider" />
@@ -222,7 +170,12 @@
       <!-- MODAL FOOTER -->
       <div class="modal-footer">
         <button type="button" class="btn-cancel" @click="$emit('close')">Cancel</button>
-        <button type="button" class="btn-apply" :disabled="isSaving" @click="applyChanges">
+        <button
+          type="button"
+          class="btn-apply"
+          :disabled="isSaving || isAdding"
+          @click="applyChanges"
+        >
           {{ isSaving ? 'Applying…' : 'Apply' }}
         </button>
       </div>
@@ -234,11 +187,20 @@
       @close="closeEditModal"
       @update="stageFieldUpdate"
     />
+    <div
+      v-if="toast"
+      class="toast-message"
+      :class="`toast-${toast.type}`"
+      :role="toast.type === 'error' ? 'alert' : 'status'"
+      aria-live="polite"
+    >
+      {{ toast.message }}
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { X, Info, Pencil } from 'lucide-vue-next';
 import api from '../services/api';
 import EditMappingModal from './EditMappingModal.vue';
@@ -250,11 +212,14 @@ const emit = defineEmits(['close']);
 const activeTab = ref('edit');
 const selectedAuction = ref('IAA');
 const filterType = ref('ALL');
-const entryMode = ref('manual');
 const isLoading = ref(false);
 const errorMessage = ref('');
 const saveErrorMessage = ref('');
 const isSaving = ref(false);
+const isAdding = ref(false);
+const toast = ref(null);
+let toastTimeout = null;
+let successCloseTimeout = null;
 
 // Data fetched from GET /api/auctionhouse/by-name/{name}/lcu-configuration?ruleType=Map
 const fields = ref([]);
@@ -273,7 +238,6 @@ const form = ref({
   target: '',
   currentType: 'string',
   newType: 'string',
-  mappingType: 'Map',
 });
 
 // Counts & Computed Lists
@@ -286,12 +250,6 @@ const displayedFields = computed(() => {
   return [];
 });
 
-// Unique target field names for the Revv field name dropdown/datalist
-const uniqueTargets = computed(() => {
-  const targets = fields.value.map((f) => f.target).filter(Boolean);
-  return [...new Set(targets)];
-});
-
 /**
  * Formats transform pairs [{ from: "string", to: "int" }] -> "String → Int"
  */
@@ -300,6 +258,29 @@ function formatTransformLabel(transform) {
   return pairs.length > 0
     ? pairs.map(formatTransformPair).join(', ')
     : 'String → String';
+}
+
+function showToast(message, type, closeOnSuccess = true) {
+  if (toastTimeout) {
+    window.clearTimeout(toastTimeout);
+  }
+  if (successCloseTimeout) {
+    window.clearTimeout(successCloseTimeout);
+    successCloseTimeout = null;
+  }
+
+  toast.value = { message, type };
+  toastTimeout = window.setTimeout(() => {
+    toast.value = null;
+    toastTimeout = null;
+  }, type === 'success' ? 2500 : 5000);
+
+  if (type === 'success' && closeOnSuccess) {
+    successCloseTimeout = window.setTimeout(() => {
+      emit('close');
+      successCloseTimeout = null;
+    }, 2000);
+  }
 }
 
 /**
@@ -329,8 +310,9 @@ async function fetchMappingRules() {
     }
   } catch (err) {
     console.error('Error loading mapping rules:', err);
-    errorMessage.value = 'Unable to connect to Rev_Demo API at https://localhost:44339.';
+    errorMessage.value = 'Unable to connect to Rev_Demo API at http://localhost:5132.';
     fields.value = [];
+    showToast(errorMessage.value, 'error');
   } finally {
     isLoading.value = false;
   }
@@ -340,6 +322,7 @@ function openEditModal(item, index) {
   const sourceKey = item.source?.trim().toLowerCase();
   if (!sourceKey || !originalSourceKeys.value.has(sourceKey)) {
     saveErrorMessage.value = 'Only mappings loaded from the API can be updated.';
+    showToast(saveErrorMessage.value, 'error');
     return;
   }
 
@@ -365,6 +348,7 @@ function stageFieldUpdate(updatedField) {
     !originalSourceKeys.value.has(sourceKey)
   ) {
     saveErrorMessage.value = 'Only an existing source field can be updated.';
+    showToast(saveErrorMessage.value, 'error');
     return;
   }
 
@@ -401,34 +385,65 @@ function switchToCreateTab() {
   resetForm();
 }
 
+function switchToEditTab() {
+  activeTab.value = 'edit';
+  saveErrorMessage.value = '';
+}
+
 function resetForm() {
   form.value = {
     source: '',
     target: '',
     currentType: 'string',
     newType: 'string',
-    mappingType: 'Map',
   };
 }
 
-/**
- * Adds a new mapping row to the local list.
- */
-function saveRowToList() {
-  if (!form.value.source.trim() || !form.value.target.trim()) {
-    alert('Please enter both Source field name and Revv field name.');
+async function saveRowToList() {
+  const source = form.value.source.trim();
+  const target = form.value.target.trim();
+  const from = form.value.currentType.trim();
+  const to = form.value.newType.trim();
+  if (!source || !target || !from || !to) {
+    saveErrorMessage.value = 'Please complete the source, target, From, and To fields.';
+    showToast(saveErrorMessage.value, 'error');
     return;
   }
 
-  const updatedEntry = {
-    source: form.value.source.trim(),
-    target: form.value.target.trim(),
-    transform: [{ from: form.value.currentType, to: form.value.newType }],
+  const sourceKey = source.toLowerCase();
+  const sourceAlreadyExists =
+    originalSourceKeys.value.has(sourceKey) ||
+    fields.value.some((field) => field.source?.trim().toLowerCase() === sourceKey);
+  if (sourceAlreadyExists) {
+    saveErrorMessage.value = 'A mapping with this source already exists. Use Edit to change it.';
+    showToast(saveErrorMessage.value, 'error');
+    return;
+  }
+
+  const newField = {
+    source,
+    target,
+    transform: [{ from, to }],
   };
 
-  fields.value.unshift(updatedEntry);
-
-  resetForm();
+  isAdding.value = true;
+  saveErrorMessage.value = '';
+  try {
+    await api.updateLcuFieldRules(selectedAuction.value, 'Map', [newField]);
+    fields.value.unshift(newField);
+    originalSourceKeys.value = new Set([...originalSourceKeys.value, sourceKey]);
+    resetForm();
+    showToast(`${source} mapping added successfully.`, 'success', false);
+  } catch (err) {
+    console.error('Error adding mapping:', err);
+    saveErrorMessage.value =
+      err.response?.data?.message ||
+      err.response?.data?.Message ||
+      'Failed to add mapping. Please try again.';
+    showToast(saveErrorMessage.value, 'error');
+  } finally {
+    isAdding.value = false;
+  }
 }
 
 function removeRow(index) {
@@ -448,11 +463,12 @@ async function applyChanges() {
     return;
   }
 
-  const containsUnknownSource = pendingUpdates.value.some(
+  const containsUnknownUpdateSource = pendingUpdates.value.some(
     (field) => !originalSourceKeys.value.has(field.source.trim().toLowerCase())
   );
-  if (containsUnknownSource) {
+  if (containsUnknownUpdateSource) {
     saveErrorMessage.value = 'Only existing source fields can be updated.';
+    showToast(saveErrorMessage.value, 'error');
     return;
   }
 
@@ -460,13 +476,14 @@ async function applyChanges() {
   try {
     await api.updateLcuFieldRules(selectedAuction.value, 'Map', pendingUpdates.value);
     pendingUpdates.value = [];
-    emit('close');
+    showToast(`${selectedAuction.value} auction house updated successfully.`, 'success');
   } catch (err) {
     console.error('Error updating mapping rules:', err);
     saveErrorMessage.value =
       err.response?.data?.message ||
       err.response?.data?.Message ||
       'Failed to update mapping rules. Please try again.';
+    showToast(saveErrorMessage.value, 'error');
   } finally {
     isSaving.value = false;
   }
@@ -474,6 +491,15 @@ async function applyChanges() {
 
 onMounted(() => {
   fetchMappingRules();
+});
+
+onUnmounted(() => {
+  if (toastTimeout) {
+    window.clearTimeout(toastTimeout);
+  }
+  if (successCloseTimeout) {
+    window.clearTimeout(successCloseTimeout);
+  }
 });
 </script>
 
@@ -838,5 +864,28 @@ select:focus {
 
 .btn-apply:hover {
   background: #0a1ca8;
+}
+
+.toast-message {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  z-index: 1200;
+  max-width: min(480px, calc(100vw - 32px));
+  padding: 12px 18px;
+  transform: translateX(-50%);
+  border-radius: 8px;
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.toast-success {
+  background: #15803d;
+}
+
+.toast-error {
+  background: #b91c1c;
 }
 </style>
