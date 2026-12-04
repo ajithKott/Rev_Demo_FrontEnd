@@ -12,11 +12,18 @@ export default {
   /**
    * Fetches LCUConfiguration FieldRules for an Auction House.
    * Endpoint: GET /api/auctionhouse/by-name/{name}/lcu-configuration?ruleType=Map
-   * Expected Response: [ { type: "Map", fields: [ { source, target, transform }, ... ] } ]
+   * Expected transform: [ { from: "string", to: "int" }, ... ]
    */
   getLcuFieldRules(auctionHouseName = 'IAA', ruleType = 'Map') {
     return apiClient.get(`/auctionhouse/by-name/${auctionHouseName}/lcu-configuration`, {
       params: { ruleType },
     });
+  },
+
+  updateLcuFieldRules(auctionHouseName, ruleType, fields) {
+    return apiClient.put(
+      `/auctionhouse/by-name/${encodeURIComponent(auctionHouseName)}/lcu-configuration/${encodeURIComponent(ruleType)}`,
+      fields
+    );
   },
 };

@@ -154,16 +154,8 @@
             </div>
 
             <div class="form-actions-inline">
-              <button
-                v-if="editingIndex !== null"
-                type="button"
-                class="btn-text-cancel"
-                @click="resetForm"
-              >
-                Cancel Edit
-              </button>
               <button type="button" class="btn-add-row" @click="saveRowToList">
-                {{ editingIndex !== null ? 'Update Mapping Row' : '+ Add Mapping Row' }}
+                + Add Mapping Row
               </button>
             </div>
           </div>
@@ -184,7 +176,7 @@
           <div
             v-for="(item, index) in displayedFields"
             :key="index"
-            :class="['rule-row', { highlighted: editingIndex === index }]"
+            class="rule-row"
           >
             <div class="rule-info">
               <div class="rule-main">
@@ -204,7 +196,7 @@
                 type="button"
                 class="icon-btn edit"
                 title="Edit mapping"
-                @click="loadRowIntoForm(item, index)"
+                @click="openEditModal(item, index)"
               >
                 <Pencil :size="15" />
               </button>
@@ -219,14 +211,29 @@
             </div>
           </div>
         </div>
+        <p v-if="saveErrorMessage" class="list-status error" role="alert">
+          {{ saveErrorMessage }}
+        </p>
+        <p v-else-if="pendingUpdates.length" class="list-status">
+          {{ pendingUpdates.length }} update(s) staged. Click Apply to save them.
+        </p>
       </div>
 
       <!-- MODAL FOOTER -->
       <div class="modal-footer">
         <button type="button" class="btn-cancel" @click="$emit('close')">Cancel</button>
-        <button type="button" class="btn-apply" @click="applyChanges">Apply</button>
+        <button type="button" class="btn-apply" :disabled="isSaving" @click="applyChanges">
+          {{ isSaving ? 'Applying…' : 'Apply' }}
+        </button>
       </div>
     </div>
+
+    <EditMappingModal
+      v-if="editingModalItem"
+      :item="editingModalItem"
+      @close="closeEditModal"
+      @update="stageFieldUpdate"
+    />
   </div>
 </template>
 
@@ -234,6 +241,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { X, Info, Pencil } from 'lucide-vue-next';
 import api from '../services/api';
+import EditMappingModal from './EditMappingModal.vue';
 import { formatTransformPair, getTransformPairs } from '../utils/transform';
 
 const emit = defineEmits(['close']);
@@ -245,10 +253,15 @@ const filterType = ref('ALL');
 const entryMode = ref('manual');
 const isLoading = ref(false);
 const errorMessage = ref('');
+const saveErrorMessage = ref('');
+const isSaving = ref(false);
 
 // Data fetched from GET /api/auctionhouse/by-name/{name}/lcu-configuration?ruleType=Map
 const fields = ref([]);
-const editingIndex = ref(null);
+const originalSourceKeys = ref(new Set());
+const pendingUpdates = ref([]);
+const editingModalItem = ref(null);
+const editingModalIndex = ref(null);
 
 // Form State mapped directly to API fields:
 // form.source      -> API `source`
@@ -260,7 +273,6 @@ const form = ref({
   target: '',
   currentType: 'string',
   newType: 'string',
-  additionalTransforms: [],
   mappingType: 'Map',
 });
 
@@ -296,17 +308,22 @@ function formatTransformLabel(transform) {
 async function fetchMappingRules() {
   isLoading.value = true;
   errorMessage.value = '';
+  saveErrorMessage.value = '';
+  pendingUpdates.value = [];
+  originalSourceKeys.value = new Set();
+  editingModalItem.value = null;
+  fields.value = [];
   resetForm();
 
   try {
     const response = await api.getLcuFieldRules(selectedAuction.value, 'Map');
     if (response.data && response.data.length > 0) {
       fields.value = response.data[0].fields || [];
-
-      // Pre-fill the top form inputs with the first item so you see live binding immediately
-      if (fields.value.length > 0) {
-        loadRowIntoForm(fields.value[0], 0);
-      }
+      originalSourceKeys.value = new Set(
+        fields.value
+          .map((field) => field.source?.trim().toLowerCase())
+          .filter(Boolean)
+      );
     } else {
       fields.value = [];
     }
@@ -319,21 +336,64 @@ async function fetchMappingRules() {
   }
 }
 
-/**
- * Populates the top form inputs when clicking Edit (pencil) on any list row
- */
-function loadRowIntoForm(item, index) {
-  activeTab.value = 'edit';
-  editingIndex.value = index;
-  const transforms = getTransformPairs(item.transform);
-  form.value = {
-    source: item.source || '',
-    target: item.target || '',
-    currentType: transforms[0]?.from || 'string',
-    newType: transforms[0]?.to || transforms[0]?.from || 'string',
-    additionalTransforms: transforms.slice(1),
-    mappingType: 'Map',
+function openEditModal(item, index) {
+  const sourceKey = item.source?.trim().toLowerCase();
+  if (!sourceKey || !originalSourceKeys.value.has(sourceKey)) {
+    saveErrorMessage.value = 'Only mappings loaded from the API can be updated.';
+    return;
+  }
+
+  saveErrorMessage.value = '';
+  editingModalItem.value = item;
+  editingModalIndex.value = index;
+}
+
+function closeEditModal() {
+  editingModalItem.value = null;
+  editingModalIndex.value = null;
+}
+
+function stageFieldUpdate(updatedField) {
+  const index = editingModalIndex.value;
+  const currentField = index === null ? null : fields.value[index];
+  const sourceKey = updatedField.source?.trim().toLowerCase();
+
+  if (
+    !currentField ||
+    !sourceKey ||
+    sourceKey !== currentField.source?.trim().toLowerCase() ||
+    !originalSourceKeys.value.has(sourceKey)
+  ) {
+    saveErrorMessage.value = 'Only an existing source field can be updated.';
+    return;
+  }
+
+  const stagedField = {
+    ...currentField,
+    target: updatedField.target,
+    transform: updatedField.transform,
   };
+  fields.value.splice(index, 1, stagedField);
+
+  const pendingIndex = pendingUpdates.value.findIndex(
+    (field) => field.source.trim().toLowerCase() === sourceKey
+  );
+  if (pendingIndex === -1) {
+    pendingUpdates.value.push({
+      source: currentField.source,
+      target: stagedField.target,
+      transform: stagedField.transform,
+    });
+  } else {
+    pendingUpdates.value[pendingIndex] = {
+      source: currentField.source,
+      target: stagedField.target,
+      transform: stagedField.transform,
+    };
+  }
+
+  saveErrorMessage.value = '';
+  closeEditModal();
 }
 
 function switchToCreateTab() {
@@ -342,19 +402,17 @@ function switchToCreateTab() {
 }
 
 function resetForm() {
-  editingIndex.value = null;
   form.value = {
     source: '',
     target: '',
     currentType: 'string',
     newType: 'string',
-    additionalTransforms: [],
     mappingType: 'Map',
   };
 }
 
 /**
- * Adds a new mapping row or updates the selected row in the UI list
+ * Adds a new mapping row to the local list.
  */
 function saveRowToList() {
   if (!form.value.source.trim() || !form.value.target.trim()) {
@@ -365,36 +423,53 @@ function saveRowToList() {
   const updatedEntry = {
     source: form.value.source.trim(),
     target: form.value.target.trim(),
-    transform: [
-      { from: form.value.currentType, to: form.value.newType },
-      ...form.value.additionalTransforms,
-    ],
+    transform: [{ from: form.value.currentType, to: form.value.newType }],
   };
 
-  if (editingIndex.value !== null) {
-    fields.value[editingIndex.value] = updatedEntry;
-  } else {
-    fields.value.unshift(updatedEntry);
-  }
+  fields.value.unshift(updatedEntry);
 
   resetForm();
 }
 
 function removeRow(index) {
+  const sourceKey = fields.value[index]?.source?.trim().toLowerCase();
   fields.value.splice(index, 1);
-  if (editingIndex.value === index) {
-    resetForm();
+  if (sourceKey) {
+    pendingUpdates.value = pendingUpdates.value.filter(
+      (field) => field.source.trim().toLowerCase() !== sourceKey
+    );
   }
 }
 
-function applyChanges() {
-  // Ready to wire to your PUT/POST save endpoint in the next step
-  console.log('Payload ready to save to MongoDB:', {
-    auctionHouse: selectedAuction.value,
-    type: 'Map',
-    fields: fields.value,
-  });
-  emit('close');
+async function applyChanges() {
+  saveErrorMessage.value = '';
+  if (pendingUpdates.value.length === 0) {
+    emit('close');
+    return;
+  }
+
+  const containsUnknownSource = pendingUpdates.value.some(
+    (field) => !originalSourceKeys.value.has(field.source.trim().toLowerCase())
+  );
+  if (containsUnknownSource) {
+    saveErrorMessage.value = 'Only existing source fields can be updated.';
+    return;
+  }
+
+  isSaving.value = true;
+  try {
+    await api.updateLcuFieldRules(selectedAuction.value, 'Map', pendingUpdates.value);
+    pendingUpdates.value = [];
+    emit('close');
+  } catch (err) {
+    console.error('Error updating mapping rules:', err);
+    saveErrorMessage.value =
+      err.response?.data?.message ||
+      err.response?.data?.Message ||
+      'Failed to update mapping rules. Please try again.';
+  } finally {
+    isSaving.value = false;
+  }
 }
 
 onMounted(() => {
