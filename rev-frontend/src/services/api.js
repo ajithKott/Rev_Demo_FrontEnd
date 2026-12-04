@@ -26,4 +26,10 @@ export default {
       fields
     );
   },
+
+  deleteLcuFieldRule(auctionHouseName, ruleType, source) {
+    return apiClient.delete(
+      `/auctionhouse/by-name/${encodeURIComponent(auctionHouseName)}/lcu-configuration/${encodeURIComponent(ruleType)}/field/${encodeURIComponent(source)}`
+    );
+  },
 };

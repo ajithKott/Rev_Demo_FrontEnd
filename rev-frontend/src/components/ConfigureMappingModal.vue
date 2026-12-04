@@ -152,7 +152,7 @@
                 type="button"
                 class="icon-btn delete"
                 title="Remove mapping"
-                @click="removeRow(index)"
+                @click="requestDelete(item)"
               >
                 <X :size="16" />
               </button>
@@ -162,8 +162,9 @@
         <p v-if="saveErrorMessage" class="list-status error" role="alert">
           {{ saveErrorMessage }}
         </p>
-        <p v-else-if="pendingUpdates.length" class="list-status">
-          {{ pendingUpdates.length }} update(s) staged. Click Apply to save them.
+        <p v-else-if="pendingUpdates.length || pendingDeletes.length" class="list-status">
+          {{ pendingUpdates.length }} update(s) and {{ pendingDeletes.length }} deletion(s)
+          staged. Click Apply to save them.
         </p>
       </div>
 
@@ -187,6 +188,33 @@
       @close="closeEditModal"
       @update="stageFieldUpdate"
     />
+    <div
+      v-if="fieldPendingDeletion"
+      class="confirm-overlay"
+      @click.self="fieldPendingDeletion = null"
+    >
+      <section
+        class="confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-delete-title"
+      >
+        <h2 id="confirm-delete-title">Remove mapping?</h2>
+        <p>
+          Do you want to remove the mapping for
+          <strong>{{ fieldPendingDeletion.item.source }}</strong>?
+          It will be deleted from the database when you click Apply.
+        </p>
+        <div class="confirm-actions">
+          <button type="button" class="btn-cancel" @click="fieldPendingDeletion = null">
+            Cancel
+          </button>
+          <button type="button" class="btn-delete-confirm" @click="confirmDelete">
+            Remove
+          </button>
+        </div>
+      </section>
+    </div>
     <div
       v-if="toast"
       class="toast-message"
@@ -225,8 +253,10 @@ let successCloseTimeout = null;
 const fields = ref([]);
 const originalSourceKeys = ref(new Set());
 const pendingUpdates = ref([]);
+const pendingDeletes = ref([]);
 const editingModalItem = ref(null);
 const editingModalIndex = ref(null);
+const fieldPendingDeletion = ref(null);
 
 // Form State mapped directly to API fields:
 // form.source      -> API `source`
@@ -291,8 +321,10 @@ async function fetchMappingRules() {
   errorMessage.value = '';
   saveErrorMessage.value = '';
   pendingUpdates.value = [];
+  pendingDeletes.value = [];
   originalSourceKeys.value = new Set();
   editingModalItem.value = null;
+  fieldPendingDeletion.value = null;
   fields.value = [];
   resetForm();
 
@@ -446,19 +478,44 @@ async function saveRowToList() {
   }
 }
 
-function removeRow(index) {
-  const sourceKey = fields.value[index]?.source?.trim().toLowerCase();
-  fields.value.splice(index, 1);
-  if (sourceKey) {
-    pendingUpdates.value = pendingUpdates.value.filter(
-      (field) => field.source.trim().toLowerCase() !== sourceKey
-    );
+function requestDelete(item) {
+  const sourceKey = item.source?.trim().toLowerCase();
+  if (!sourceKey || !originalSourceKeys.value.has(sourceKey)) {
+    saveErrorMessage.value = 'Only saved mappings can be deleted.';
+    showToast(saveErrorMessage.value, 'error');
+    return;
   }
+
+  fieldPendingDeletion.value = { item };
+}
+
+function confirmDelete() {
+  const pending = fieldPendingDeletion.value;
+  if (!pending) return;
+
+  const sourceKey = pending.item.source.trim().toLowerCase();
+  const currentIndex = fields.value.findIndex(
+    (field) => field.source?.trim().toLowerCase() === sourceKey
+  );
+  if (currentIndex === -1) {
+    fieldPendingDeletion.value = null;
+    return;
+  }
+
+  fields.value.splice(currentIndex, 1);
+  pendingUpdates.value = pendingUpdates.value.filter(
+    (field) => field.source.trim().toLowerCase() !== sourceKey
+  );
+  if (!pendingDeletes.value.some((source) => source.trim().toLowerCase() === sourceKey)) {
+    pendingDeletes.value.push(pending.item.source);
+  }
+  saveErrorMessage.value = '';
+  fieldPendingDeletion.value = null;
 }
 
 async function applyChanges() {
   saveErrorMessage.value = '';
-  if (pendingUpdates.value.length === 0) {
+  if (pendingUpdates.value.length === 0 && pendingDeletes.value.length === 0) {
     emit('close');
     return;
   }
@@ -474,9 +531,26 @@ async function applyChanges() {
 
   isSaving.value = true;
   try {
-    await api.updateLcuFieldRules(selectedAuction.value, 'Map', pendingUpdates.value);
-    pendingUpdates.value = [];
-    showToast(`${selectedAuction.value} auction house updated successfully.`, 'success');
+    if (pendingUpdates.value.length > 0) {
+      await api.updateLcuFieldRules(selectedAuction.value, 'Map', pendingUpdates.value);
+      pendingUpdates.value = [];
+    }
+
+    let deletedCount = 0;
+    while (pendingDeletes.value.length > 0) {
+      const source = pendingDeletes.value[0];
+      await api.deleteLcuFieldRule(selectedAuction.value, 'Map', source);
+      pendingDeletes.value.shift();
+      originalSourceKeys.value.delete(source.trim().toLowerCase());
+      deletedCount += 1;
+    }
+
+    if (deletedCount > 0) {
+      const noun = deletedCount === 1 ? 'mapping' : 'mappings';
+      showToast(`${deletedCount} ${noun} removed successfully.`, 'success');
+    } else {
+      showToast(`${selectedAuction.value} auction house updated successfully.`, 'success');
+    }
   } catch (err) {
     console.error('Error updating mapping rules:', err);
     saveErrorMessage.value =
@@ -887,5 +961,54 @@ select:focus {
 
 .toast-error {
   background: #b91c1c;
+}
+
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.6);
+}
+
+.confirm-dialog {
+  width: min(420px, 100%);
+  padding: 24px;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 20px 35px rgba(0, 0, 0, 0.25);
+}
+
+.confirm-dialog h2 {
+  margin: 0 0 10px;
+  color: #0f172a;
+  font-size: 18px;
+}
+
+.confirm-dialog p {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.btn-delete-confirm {
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 6px;
+  background: #dc2626;
+  color: #ffffff;
+  cursor: pointer;
+  font-size: 13px;
 }
 </style>
