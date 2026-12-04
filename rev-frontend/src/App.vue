@@ -20,13 +20,13 @@
         <span class="logo-text">REVV<small>AI</small></span>
       </div>
 
-      <div class="user-profile">
+      <!-- <div class="user-profile">
         <div class="avatar-circle">SG</div>
         <div class="user-info">
           <span class="user-name">Shane guero</span>
           <span class="user-email">Someemail@gmail.com</span>
         </div>
-      </div>
+      </div> -->
     </header>
 
     <!-- MAIN BODY: LEFT RAIL + ACTIVE PAGE VIEW -->
