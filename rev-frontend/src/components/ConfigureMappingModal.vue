@@ -1,0 +1,760 @@
+<template>
+  <div class="modal-overlay" @click.self="$emit('close')">
+    <div class="modal-dialog">
+      <!-- MODAL HEADER -->
+      <div class="modal-header">
+        <h2>Configure mapping</h2>
+        <button type="button" class="btn-close" @click="$emit('close')">
+          <X :size="20" />
+        </button>
+      </div>
+
+      <!-- EDIT / CREATE TABS -->
+      <div class="modal-tabs">
+        <button
+          type="button"
+          :class="['tab-link', { active: activeTab === 'edit' }]"
+          @click="activeTab = 'edit'"
+        >
+          Edit
+        </button>
+        <button
+          type="button"
+          :class="['tab-link', { active: activeTab === 'create' }]"
+          @click="switchToCreateTab"
+        >
+          Create
+        </button>
+      </div>
+
+      <!-- SCROLLABLE BODY -->
+      <div class="modal-body">
+        <!-- AUCTION HOUSE DROPDOWN -->
+        <div class="form-group half-width">
+          <label>Auction house</label>
+          <select v-model="selectedAuction" @change="fetchMappingRules">
+            <option value="IAA">IAA</option>
+            <option value="Copart">Copart</option>
+          </select>
+        </div>
+
+        <!-- SUMMARY COUNTER PILLS -->
+        <div class="summary-pills">
+          <span class="stat-pill">Direct &bull; {{ directCount }}</span>
+          <span class="stat-pill">Conditional &bull; 0</span>
+          <span class="stat-pill">Relational &bull; 0</span>
+          <span class="stat-pill">Format array &bull; 0</span>
+          <span class="stat-pill">Custom &bull; 0</span>
+        </div>
+
+        <!-- MAPPING TYPE FILTER -->
+        <div class="form-group half-width">
+          <label>Mapping type</label>
+          <select v-model="filterType">
+            <option value="ALL">All types</option>
+            <option value="Map">Direct mapping</option>
+          </select>
+        </div>
+
+        <!-- ADD NEW MAPPING RADIO TOGGLE -->
+        <div class="radio-section">
+          <span class="section-label">Add new mapping</span>
+          <div class="radio-row">
+            <label class="radio-label">
+              <input v-model="entryMode" type="radio" value="manual" />
+              <span>Add manually</span>
+            </label>
+            <label class="radio-label">
+              <input v-model="entryMode" type="radio" value="bulk" />
+              <span>Bulk upload mapping</span>
+            </label>
+          </div>
+        </div>
+
+        <hr class="section-divider" />
+
+        <!-- MANUAL MAPPING FORM -->
+        <div v-if="entryMode === 'manual'" class="mapping-form">
+          <div class="form-row-2">
+            <!-- Source field name -> API `source` -->
+            <div class="form-group">
+              <label>Source field name <span class="req">*</span></label>
+              <input
+                v-model="form.source"
+                type="text"
+                placeholder="e.g., VEHICLE.MAKE"
+              />
+            </div>
+
+            <!-- Revv field name -> API `target` -->
+            <div class="form-group">
+              <label>
+                Revv field name <span class="req">*</span>
+                <Info :size="13" class="info-icon" />
+              </label>
+              <input
+                v-model="form.target"
+                list="targetSuggestions"
+                type="text"
+                placeholder="e.g., Inventory.Description.Make"
+              />
+              <!-- Autocomplete suggestions populated from existing target fields -->
+              <datalist id="targetSuggestions">
+                <option v-for="t in uniqueTargets" :key="t" :value="t" />
+              </datalist>
+            </div>
+          </div>
+
+          <!-- TYPE CONVERSION SECTION -->
+          <div class="type-conversion-block">
+            <span class="section-label">
+              Type conversion <span class="req">*</span>
+              <Info :size="13" class="info-icon" />
+            </span>
+
+            <div class="form-row-3">
+              <!-- Current type -> API `transform[0]` -->
+              <div class="form-group">
+                <label>Current type</label>
+                <select v-model="form.currentType">
+                  <option value="string">String</option>
+                  <option value="int">Int</option>
+                  <option value="int?">Int?</option>
+                  <option value="decimal">Decimal</option>
+                  <option value="datetime">DateTime</option>
+                  <option value="bool">Bool</option>
+                  <option value="bool?">Bool?</option>
+                </select>
+              </div>
+
+              <!-- New type -> API `transform[1]` -->
+              <div class="form-group">
+                <label>New type</label>
+                <select v-model="form.newType">
+                  <option value="string">String</option>
+                  <option value="int">Int</option>
+                  <option value="int?">Int?</option>
+                  <option value="decimal">Decimal</option>
+                  <option value="datetime">DateTime</option>
+                  <option value="bool">Bool</option>
+                  <option value="bool?">Bool?</option>
+                </select>
+              </div>
+
+              <!-- Mapping type -->
+              <div class="form-group">
+                <label>
+                  Mapping type <span class="req">*</span>
+                  <Info :size="13" class="info-icon" />
+                </label>
+                <select v-model="form.mappingType">
+                  <option value="Map">Direct mapping</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-actions-inline">
+              <button
+                v-if="editingIndex !== null"
+                type="button"
+                class="btn-text-cancel"
+                @click="resetForm"
+              >
+                Cancel Edit
+              </button>
+              <button type="button" class="btn-add-row" @click="saveRowToList">
+                {{ editingIndex !== null ? 'Update Mapping Row' : '+ Add Mapping Row' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BULK UPLOAD PLACEHOLDER -->
+        <div v-else class="bulk-upload-box">
+          <p>Upload a JSON or CSV mapping template to import rules in bulk.</p>
+          <input type="file" accept=".json,.csv" />
+        </div>
+
+        <hr class="section-divider" />
+
+        <!-- MAPPING LIST FROM API -->
+        <div v-if="isLoading" class="list-status">Loading mappings from Rev_Demo API...</div>
+        <div v-else-if="errorMessage" class="list-status error">{{ errorMessage }}</div>
+        <div v-else class="rules-list">
+          <div
+            v-for="(item, index) in displayedFields"
+            :key="index"
+            :class="['rule-row', { highlighted: editingIndex === index }]"
+          >
+            <div class="rule-info">
+              <div class="rule-main">
+                <span class="field-text">{{ item.source || '(Empty Source)' }}</span>
+                <span class="arrow">→</span>
+                <span class="field-text">{{ item.target }}</span>
+                <span class="bullet">&bull;</span>
+                <span class="badge-direct">Direct mapping</span>
+              </div>
+              <div class="rule-sub">
+                {{ formatTransformLabel(item.transform) }}
+              </div>
+            </div>
+
+            <div class="rule-actions">
+              <button
+                type="button"
+                class="icon-btn edit"
+                title="Edit mapping"
+                @click="loadRowIntoForm(item, index)"
+              >
+                <Pencil :size="15" />
+              </button>
+              <button
+                type="button"
+                class="icon-btn delete"
+                title="Remove mapping"
+                @click="removeRow(index)"
+              >
+                <X :size="16" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MODAL FOOTER -->
+      <div class="modal-footer">
+        <button type="button" class="btn-cancel" @click="$emit('close')">Cancel</button>
+        <button type="button" class="btn-apply" @click="applyChanges">Apply</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue';
+import { X, Info, Pencil } from 'lucide-vue-next';
+import api from '../services/api';
+
+const emit = defineEmits(['close']);
+
+// UI State
+const activeTab = ref('edit');
+const selectedAuction = ref('IAA');
+const filterType = ref('ALL');
+const entryMode = ref('manual');
+const isLoading = ref(false);
+const errorMessage = ref('');
+
+// Data fetched from GET /api/auctionhouse/by-name/{name}/lcu-configuration?ruleType=Map
+const fields = ref([]);
+const editingIndex = ref(null);
+
+// Form State mapped directly to API fields:
+// form.source      -> API `source`
+// form.target      -> API `target`
+// form.currentType -> API `transform[0]`
+// form.newType     -> API `transform[1]`
+const form = ref({
+  source: '',
+  target: '',
+  currentType: 'string',
+  newType: 'string',
+  mappingType: 'Map',
+});
+
+// Counts & Computed Lists
+const directCount = computed(() => fields.value.length);
+
+const displayedFields = computed(() => {
+  if (filterType.value === 'ALL' || filterType.value === 'Map') {
+    return fields.value;
+  }
+  return [];
+});
+
+// Unique target field names for the Revv field name dropdown/datalist
+const uniqueTargets = computed(() => {
+  const targets = fields.value.map((f) => f.target).filter(Boolean);
+  return [...new Set(targets)];
+});
+
+/**
+ * Formats transform array ["string", "int"] -> "String → Int"
+ */
+function formatTransformLabel(transform) {
+  if (!transform || transform.length === 0) return 'String → String';
+  const capitalize = (str) => str.charAt(0).toUpperCase() + str.slice(1);
+  const first = capitalize(transform[0] || 'string');
+  const second = capitalize(transform[1] || transform[0] || 'string');
+  return `${first} → ${second}`;
+}
+
+/**
+ * Loads Map rules from your Rev_Demo .NET 10 API
+ */
+async function fetchMappingRules() {
+  isLoading.value = true;
+  errorMessage.value = '';
+  resetForm();
+
+  try {
+    const response = await api.getLcuFieldRules(selectedAuction.value, 'Map');
+    if (response.data && response.data.length > 0) {
+      fields.value = response.data[0].fields || [];
+
+      // Pre-fill the top form inputs with the first item so you see live binding immediately
+      if (fields.value.length > 0) {
+        loadRowIntoForm(fields.value[0], 0);
+      }
+    } else {
+      fields.value = [];
+    }
+  } catch (err) {
+    console.error('Error loading mapping rules:', err);
+    errorMessage.value = 'Unable to connect to Rev_Demo API at http://localhost:5132.';
+    fields.value = [];
+  } finally {
+    isLoading.value = false;
+  }
+}
+
+/**
+ * Populates the top form inputs when clicking Edit (pencil) on any list row
+ */
+function loadRowIntoForm(item, index) {
+  activeTab.value = 'edit';
+  editingIndex.value = index;
+  form.value = {
+    source: item.source || '',
+    target: item.target || '',
+    currentType: (item.transform && item.transform[0]) || 'string',
+    newType: (item.transform && item.transform[1]) || 'string',
+    mappingType: 'Map',
+  };
+}
+
+function switchToCreateTab() {
+  activeTab.value = 'create';
+  resetForm();
+}
+
+function resetForm() {
+  editingIndex.value = null;
+  form.value = {
+    source: '',
+    target: '',
+    currentType: 'string',
+    newType: 'string',
+    mappingType: 'Map',
+  };
+}
+
+/**
+ * Adds a new mapping row or updates the selected row in the UI list
+ */
+function saveRowToList() {
+  if (!form.value.source.trim() || !form.value.target.trim()) {
+    alert('Please enter both Source field name and Revv field name.');
+    return;
+  }
+
+  const updatedEntry = {
+    source: form.value.source.trim(),
+    target: form.value.target.trim(),
+    transform: [form.value.currentType, form.value.newType],
+  };
+
+  if (editingIndex.value !== null) {
+    fields.value[editingIndex.value] = updatedEntry;
+  } else {
+    fields.value.unshift(updatedEntry);
+  }
+
+  resetForm();
+}
+
+function removeRow(index) {
+  fields.value.splice(index, 1);
+  if (editingIndex.value === index) {
+    resetForm();
+  }
+}
+
+function applyChanges() {
+  // Ready to wire to your PUT/POST save endpoint in the next step
+  console.log('Payload ready to save to MongoDB:', {
+    auctionHouse: selectedAuction.value,
+    type: 'Map',
+    fields: fields.value,
+  });
+  emit('close');
+}
+
+onMounted(() => {
+  fetchMappingRules();
+});
+</script>
+
+<style scoped>
+/* Dark Backdrop Overlay */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 20px;
+}
+
+/* Modal Container */
+.modal-dialog {
+  background: #ffffff;
+  width: 100%;
+  max-width: 780px;
+  max-height: 92vh;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 20px 35px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+}
+
+/* Header */
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 24px 12px 24px;
+}
+
+.modal-header h2 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0;
+  color: #0f172a;
+}
+
+.btn-close {
+  background: none;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+}
+
+/* Edit | Create Tabs */
+.modal-tabs {
+  display: flex;
+  gap: 24px;
+  padding: 0 24px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.tab-link {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 10px 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+}
+
+.tab-link.active {
+  color: #061178;
+  border-bottom-color: #061178;
+}
+
+/* Scrollable Body */
+.modal-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+/* Form Controls */
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.half-width {
+  width: 38%;
+  min-width: 220px;
+}
+
+.form-group label,
+.section-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #334155;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.req {
+  color: #ef4444;
+}
+
+.info-icon {
+  color: #64748b;
+}
+
+input[type='text'],
+select {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #0f172a;
+  background-color: #ffffff;
+  outline: none;
+}
+
+input[type='text']:focus,
+select:focus {
+  border-color: #061178;
+}
+
+/* Lavender Stat Pills */
+.summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 6px 0 18px 0;
+}
+
+.stat-pill {
+  background-color: #e0e7ff;
+  color: #061178;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: 999px;
+}
+
+/* Radios */
+.radio-section {
+  margin-top: 6px;
+}
+
+.radio-row {
+  display: flex;
+  gap: 24px;
+  margin-top: 8px;
+}
+
+.radio-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #1e293b;
+  cursor: pointer;
+}
+
+.radio-label input[type='radio'] {
+  accent-color: #061178;
+  width: 16px;
+  height: 16px;
+}
+
+.section-divider {
+  border: none;
+  border-top: 1px solid #e2e8f0;
+  margin: 18px 0;
+}
+
+/* Grid Rows */
+.form-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.type-conversion-block {
+  margin-top: 4px;
+}
+
+.type-conversion-block > .section-label {
+  margin-bottom: 10px;
+}
+
+.form-row-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  gap: 14px;
+}
+
+.form-actions-inline {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.btn-add-row {
+  background-color: #eef2ff;
+  color: #061178;
+  border: 1px solid #c7d2fe;
+  border-radius: 6px;
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-add-row:hover {
+  background-color: #dbeafe;
+}
+
+.btn-text-cancel {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Mapping List Rows */
+.rules-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.rule-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  transition: background-color 0.15s ease;
+}
+
+.rule-row:hover,
+.rule-row.highlighted {
+  background-color: #f8faff;
+}
+
+.rule-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #0f172a;
+}
+
+.arrow {
+  color: #64748b;
+}
+
+.bullet {
+  color: #94a3b8;
+}
+
+.badge-direct {
+  background-color: #e0e7ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.rule-sub {
+  margin-top: 6px;
+  font-size: 11.5px;
+  font-style: italic;
+  color: #64748b;
+}
+
+.rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.icon-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+}
+
+.icon-btn.edit {
+  color: #1d4ed8;
+}
+
+.icon-btn.delete {
+  color: #ef4444;
+}
+
+.list-status {
+  padding: 24px;
+  text-align: center;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.list-status.error {
+  color: #dc2626;
+}
+
+.bulk-upload-box {
+  padding: 20px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  text-align: center;
+  font-size: 13px;
+  color: #475569;
+}
+
+/* Footer */
+.modal-footer {
+  padding: 14px 24px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  background: #ffffff;
+}
+
+.btn-cancel {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+  border-radius: 6px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn-apply {
+  background: #061178;
+  border: none;
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 8px 22px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn-apply:hover {
+  background: #0a1ca8;
+}
+</style>
